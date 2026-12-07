@@ -22,7 +22,7 @@ const decode = (row) => (row.is_binary ? fromBase64(row.content || '') : row.con
 export function createStore(config) {
   if (config && config.MOCK_TEACHER) return new MockTeacherStore();
   if (config && config.SUPABASE_URL && config.SUPABASE_ANON_KEY && !/YOUR_/.test(config.SUPABASE_URL)) return new SupabaseStore(config);
-  return new LocalStore(config?.LOCAL_IMAGE_EXAMPLES);
+  return new LocalStore();
 }
 
 class SupabaseStore {
@@ -140,11 +140,7 @@ class SupabaseStore {
 
 class LocalStore {
   async getSetting(key) { try { return JSON.parse(localStorage.getItem('mw_setting_' + key)); } catch (e) { return null; } }
-  constructor(imageExamples) {
-    this.mode = 'local';
-    this.imageExamples = imageExamples;
-    this.key = imageExamples ? 'mw_image_processing_local_v1' : 'mw_local_v1';
-  }
+  constructor() { this.mode = 'local'; this.key = 'mw_image_processing_local_v1'; }
   load() { try { return JSON.parse(localStorage.getItem(this.key)) || { files: {}, user: null }; } catch (e) { return { files: {}, user: null }; } }
   persist(st) { try { localStorage.setItem(this.key, JSON.stringify(st)); } catch (e) { /* quota */ } }
   async session() { return this.load().user ? { user: this.load().user } : null; }
@@ -158,19 +154,7 @@ class LocalStore {
   async renameFile(o, n) { const st = this.load(); st.files[n] = st.files[o]; delete st.files[o]; this.persist(st); }
   async deleteFile(name) { const st = this.load(); delete st.files[name]; this.persist(st); }
   async myNotes() { return []; }
-  async listCourseFiles() {
-    if (!this.imageExamples) return [];
-    const names = [
-      'session1_image_basics.m', 'session2_contrast_histogram.m',
-      'cameraman.tif', 'peppers.png', 'pout.tif', 'mri.mat',
-    ];
-    return Promise.all(names.map(async (name) => {
-      const response = await fetch(new URL(`./examples/image-processing/${name}`, document.baseURI));
-      if (!response.ok) throw new Error(`Could not load the local example ${name}.`);
-      const data = isBinaryName(name) ? new Uint8Array(await response.arrayBuffer()) : await response.text();
-      return { name, data };
-    }));
-  }
+  async listCourseFiles() { return []; }
 }
 
 // Development-only store with sample data, used to preview the teacher panel (config.MOCK_TEACHER = true).

@@ -1,75 +1,73 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { decode } from 'fast-png';
+import { decode, encode } from 'fast-png';
+import UTIF from 'utif';
 import { makeEngine } from './run.mjs';
 import { figureToPlotly } from '../src/app/figures.js';
-import { dimensions } from '../src/engine/value.js';
+import { writeMat } from '../src/engine/builtins/files.js';
+import { Tensor, dimensions } from '../src/engine/value.js';
+import { isBinaryName } from '../src/app/store.js';
 
-const sampleDir = new URL('../public/examples/image-processing/', import.meta.url);
-const files = Object.fromEntries(['cameraman.tif', 'peppers.png', 'mri.mat', 'pout.tif'].map(
-  name => [name, readFileSync(new URL(name, sampleDir))],
-));
+const rgb = Uint8Array.of(60, 30, 90, 255, 40, 80, 15, 69, 240, 10, 80, 150);
+const values = Uint8Array.from({ length: 16 * 24 }, (_, i) => 70 + (i * 13) % 130);
+const stack = new Tensor(2, 3, Float64Array.from({ length: 18 }, (_, i) => 20 + i), null, 'uint8', [2, 3, 1, 3]);
+const { I, run } = makeEngine({
+  'rgb.png': encode({ width: 2, height: 2, channels: 3, data: rgb }),
+  'gray.png': encode({ width: 24, height: 16, channels: 1, data: values }),
+  'rgb.tif': new Uint8Array(UTIF.encodeImage(Uint8Array.of(60, 30, 90, 255).buffer, 1, 1)),
+  'stack.mat': writeMat([['D', stack]]),
+});
+const vars = I.base.vars;
+let figures;
+I.host.plot = (payload) => { figures = payload.figures; };
 
-function runSession(name) {
-  const engine = makeEngine({ ...files });
-  let figures;
-  engine.I.host.plot = payload => { figures = payload.figures; };
-  const output = engine.script(name, readFileSync(new URL(name + '.m', sampleDir), 'utf8'));
-  assert.doesNotMatch(output, /Error|error:/);
-  engine.I.flushPlots();
-  return { ...engine, figures, output, vars: engine.I.base.vars };
-}
+assert(isBinaryName('photo.TIFF'));
+assert.match(run(`
+  I=imread('gray.png'); C=imread('rgb.png'); T=imread('rgb.tif');
+  R=C(:,:,1); G=C(:,:,2); B=C(:,:,3); Gray=rgb2gray(C); Cb=C+60;
+  I2=I; I2(2:3,2:3)=255;
+  fprintf('Min: %d, max: %d\\n',min(I(:)),max(I(:)));
+  load stack; S=D(:,:,1,end); D(1,1,1,2)=255;
+  save('roundtrip.mat','D'); clear D; load roundtrip;
+  figure; subplot(1,2,1); imshow(C); subplot(1,2,2); imhist(I);
+  figure; montage(D,'Size',[1 3]);
+`), /^Min: 70, max: 187\n$/);
+I.flushPlots();
 
-const first = runSession('session1_image_basics');
-assert.match(first.output, /Minimum value: 7   Maximum value: 253/);
-assert.equal(first.figures.length, 9);
-assert.equal(first.vars.get('I').cls, 'uint8');
-assert.equal(first.vars.get('I').re[0], 156);
-assert.equal(first.vars.get('I2').re[49 * 256 + 49], 255);
-assert.equal(first.vars.get('I3').re[49 * 256 + 49], 0);
-assert.deepEqual(dimensions(first.vars.get('J')), [101, 101]);
-assert.equal(first.vars.get('brighter').re[0], 216);
-assert(first.vars.get('brighter').re.includes(255));
-assert(first.vars.get('darker').re.includes(0));
-assert.deepEqual(dimensions(first.vars.get('C')), [384, 512, 3]);
-assert.deepEqual(['R', 'G', 'B'].map(n => first.vars.get(n).re[0]), [62, 29, 64]);
-assert.equal(first.vars.get('Cgray').re[0], 43);
-assert.deepEqual(dimensions(first.vars.get('D')), [128, 128, 1, 27]);
-assert.deepEqual(dimensions(first.vars.get('S')), [128, 128]);
+assert.deepEqual(dimensions(vars.get('C')), [2, 2, 3]);
+assert.deepEqual(['R', 'G', 'B'].map(n => vars.get(n).re[0]), [60, 30, 90]);
+assert.deepEqual([...vars.get('T').re], [60, 30, 90]);
+assert.equal(vars.get('Gray').re[0], 46);
+assert.equal(vars.get('Cb').re[0], 120);
+assert(vars.get('Cb').re.includes(255));
+assert.equal(vars.get('I2').re[17], 255);
+assert.equal(vars.get('I').cls, 'uint8');
+assert.deepEqual(dimensions(vars.get('D')), [2, 3, 1, 3]);
+assert.equal(vars.get('D').re[6], 255);
+assert.deepEqual([...vars.get('S').re], [32, 33, 34, 35, 36, 37]);
 
-const rgb = figureToPlotly(first.figures[5]);
-assert.equal(rgb.data.length, 4);
-assert.deepEqual(rgb.layout.yaxis.range, [384.5, 0.5]);
+const plot = figureToPlotly(figures[0]);
 const readTrace = trace => decode(Buffer.from(trace.source.split(',')[1], 'base64'));
-assert.deepEqual([...readTrace(rgb.data[0]).data.subarray(0, 3)], [62, 29, 64]);
-const montage = readTrace(figureToPlotly(first.figures[7]).data[0]);
-assert.deepEqual([montage.height, montage.width], [384, 1152]);
-assert.equal(montage.data[2 * 128 * montage.width + 8 * 128], first.vars.get('D').re[26 * 128 * 128]);
+assert.deepEqual(plot.layout.yaxis.range, [2.5, 0.5]);
+assert.deepEqual([...readTrace(plot.data[0]).data], [...rgb]);
+assert.equal(figures[0].axes[1].series[0].kind, 'stem');
+const montage = readTrace(figureToPlotly(figures[1]).data[0]);
+assert.deepEqual([montage.height, montage.width], [2, 9]);
+assert.equal(montage.data[3], 255);
 
-assert.equal(first.run('Cb=C+60; Dl=D(:,:,1,end); D(1,1,1,1)=255;'), '');
-assert.deepEqual(dimensions(first.vars.get('Cb')), [384, 512, 3]);
-assert.equal(first.vars.get('Cb').re[0], 122);
-assert.equal(first.vars.get('D').re[0], 255);
-assert.deepEqual(dimensions(first.vars.get('Dl')), [128, 128]);
-assert.equal(first.run("save('roundtrip.mat','D'); clear D; load roundtrip;"), '');
-assert.deepEqual(dimensions(first.vars.get('D')), [128, 128, 1, 27]);
-
-const second = runSession('session2_contrast_histogram');
-assert.match(second.output, /Minimum: 74   Maximum: 224/);
-assert.equal(second.figures.length, 6);
-assert.equal(second.figures[0].axes[1].series[0].kind, 'stem');
-assert.equal(second.run('[counts,bins]=imhist(I);'), '');
-const counts = second.vars.get('counts').re;
-assert.equal(counts.reduce((a, b) => a + b, 0), 291 * 240);
-assert.equal(counts[0], 0);
-assert.equal(second.vars.get('bins').re[255], 255);
+assert.equal(run(`
+  [counts,bins]=imhist(I); J1=imadjust(I,stretchlim(I),[0 1]);
+  J2=histeq(I); J3=adapthisteq(I);
+  Ia=imadjust(I,[],[],0.5); Ib=imadjust(I,[],[],2);
+`), '');
+assert.equal(vars.get('counts').re.reduce((a, b) => a + b, 0), values.length);
+assert.equal(vars.get('bins').re[255], 255);
 for (const name of ['J1', 'J2', 'J3', 'Ia', 'Ib']) {
-  const image = second.vars.get(name);
-  assert.deepEqual(dimensions(image), [291, 240]);
+  const image = vars.get(name);
+  assert.deepEqual(dimensions(image), [16, 24]);
   assert.equal(image.cls, 'uint8');
-  assert.notDeepEqual(image.re, second.vars.get('I').re);
+  assert.notDeepEqual(image.re, vars.get('I').re);
 }
-assert(second.vars.get('Ia').re[0] > 107);
-assert(second.vars.get('Ib').re[0] < 107);
-assert.notDeepEqual(second.vars.get('J2').re, second.vars.get('J3').re);
-console.log('ok   image processing sessions');
+assert(vars.get('Ia').re[0] > 70);
+assert(vars.get('Ib').re[0] < 70);
+assert.notDeepEqual(vars.get('J2').re, vars.get('J3').re);
+console.log('ok   image processing and uploaded file formats');

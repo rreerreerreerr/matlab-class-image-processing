@@ -286,7 +286,7 @@ function removeFile(name) {
 // ---- autosave ----
 const saveTimers = new Map();
 function loadDrafts() { try { return JSON.parse(localStorage.getItem(draftKey()) || '{}'); } catch (e) { return {}; } }
-function draftKey() { return 'mw_drafts_' + (state.profile?.student_id || 'x'); }
+function draftKey() { return 'mw_image_processing_drafts_' + (state.profile?.student_id || 'x'); }
 function putDraft(name, data) { if (typeof data !== 'string') return; const d = loadDrafts(); d[name] = { data, t: Date.now() }; try { localStorage.setItem(draftKey(), JSON.stringify(d)); } catch (e) { /* */ } }
 function dropDraft(name) { const d = loadDrafts(); delete d[name]; localStorage.setItem(draftKey(), JSON.stringify(d)); }
 function scheduleSave(name, delay = 1500) {
