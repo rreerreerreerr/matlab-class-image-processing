@@ -1,6 +1,8 @@
 // The image-processing subset used by the class exercises.
 import { decode as decodePng, encode as encodePng, convertIndexedToRgb, hasPngSignature } from 'fast-png';
 import UTIF from 'utif';
+import jpeg from 'jpeg-js';
+import { rand01, randn01 } from './util.js';
 import { Tensor, MError, colVec, isStringLike, saturate, toStr, zeros } from '../value.js';
 
 const clamp = (x) => Math.max(0, Math.min(1, x));
@@ -74,18 +76,25 @@ function readImage(I, filename) {
   if (!bytes) throw new MError(`Unable to find file '${name}'.`, '', 'imread');
   try {
     if (hasPngSignature(bytes)) return readPng(bytes);
+    if (bytes[0] === 0xff && bytes[1] === 0xd8) {
+      const { width, height, data } = jpeg.decode(bytes, { useTArray: true, formatAsRGBA: false });
+      return fromPixels(width, height, 3, data, 3, 'uint8');
+    }
     if (/^(II\x2a\x00|MM\x00\x2a)$/.test(String.fromCharCode(...bytes.subarray(0, 4)))) return readTiff(bytes);
-    throw new Error('Supported formats are PNG and TIFF.');
+    throw new Error('Supported formats are PNG, JPEG and TIFF.');
   } catch (error) {
     throw new MError(`Unable to read '${name}': ${error.message}`, '', 'imread');
   }
 }
+
+const defaultImageSeries = new WeakMap();
 
 export function imageSeries(value, limits, name = 'imshow') {
   const image = realImage(value, name);
   if (image.dims && (image.dims.length !== 3 || image.dims[2] !== 3)) {
     throw new MError('Expected a grayscale or RGB image.', '', name);
   }
+  if (!limits && defaultImageSeries.has(image)) return defaultImageSeries.get(image);
   let [lo, hi] = intensityRange(image.cls);
   const channels = image.dims ? 3 : 1;
   if (limits) {
@@ -112,10 +121,12 @@ export function imageSeries(value, limits, name = 'imshow') {
       }
     }
   }
-  const bytes = encodePng({ width, height, channels, data });
+  const bytes = encodePng({ width, height, channels, data }, { zlib: { level: 1 } });
   let binary = '';
   for (let i = 0; i < bytes.length; i += 32768) binary += String.fromCharCode(...bytes.subarray(i, i + 32768));
-  return { kind: 'image', width, height, source: 'data:image/png;base64,' + btoa(binary) };
+  const series = { kind: 'image', width, height, source: 'data:image/png;base64,' + btoa(binary) };
+  if (!limits) defaultImageSeries.set(image, series);
+  return series;
 }
 
 export function montageImage(args) {
@@ -159,7 +170,7 @@ function normalized(image) {
 
 function fromNormalized(image, values) {
   const [lo, hi] = intensityRange(image.cls);
-  return new Tensor(image.rows, image.cols, values.map(v => saturate(lo + v * (hi - lo), image.cls)), null, image.cls);
+  return new Tensor(image.rows, image.cols, values.map(v => saturate(lo + v * (hi - lo), image.cls)), null, image.cls, image.dims);
 }
 
 function countBins(values, bins) {
@@ -267,9 +278,204 @@ function adaptiveEqualize(image, values) {
   });
 }
 
+function windowSize(arg, name, allowScalar = false) {
+  if (!arg) return [3, 3];
+  if (arg.type === 'num' && !arg.im) {
+    const size = Array.from(arg.re);
+    if (allowScalar && size.length === 1) size.push(size[0]);
+    if (size.length === 2 && size.every(n => Number.isSafeInteger(n) && n > 0)) return size;
+  }
+  throw new MError('Expected a neighborhood size with positive integer dimensions.', '', name);
+}
+
+function matrixToGray(value, range) {
+  const image = grayImage(value, 'mat2gray');
+  let min = Infinity, max = -Infinity;
+  if (range) {
+    if (range.type !== 'num' || range.im || range.numel !== 2 || !range.re.every(Number.isFinite)) {
+      throw new MError('Expected a finite intensity range [min max].', '', 'mat2gray');
+    }
+    [min, max] = range.re;
+    if (min > max) throw new MError('The intensity range must be increasing.', '', 'mat2gray');
+  } else {
+    for (const x of image.re) {
+      if (!Number.isNaN(x)) { min = Math.min(min, x); max = Math.max(max, x); }
+    }
+  }
+  const re = min === max ? image.re.map(clamp) : image.re.map(x => clamp((x - min) / (max - min)));
+  return new Tensor(image.rows, image.cols, re);
+}
+
+function addImageNoise(image, mode, args) {
+  const name = 'imnoise';
+  const type = isStringLike(mode) ? toStr(mode).toLowerCase() : '';
+  const scalar = (arg, fallback) => {
+    if (!arg) return fallback;
+    if (arg.type !== 'num' || arg.im || arg.numel !== 1 || !Number.isFinite(arg.re[0])) {
+      throw new MError('Noise parameters must be finite real scalars.', '', name);
+    }
+    return arg.re[0];
+  };
+  if (type === 'gaussian') {
+    const mean = scalar(args[0], 0), variance = scalar(args[1], 0.01);
+    if (variance < 0) throw new MError('Gaussian variance must be nonnegative.', '', name);
+    const sigma = Math.sqrt(variance);
+    return fromNormalized(image, normalized(image).map(x => clamp(x + mean + sigma * randn01())));
+  }
+  if (type === 'salt & pepper') {
+    const density = scalar(args[0], 0.05);
+    if (args.length > 1 || density < 0 || density > 1) throw new MError('Expected a noise density in [0, 1].', '', name);
+    return fromNormalized(image, normalized(image).map(x => {
+      const sample = rand01();
+      return sample < density / 2 ? 0 : sample >= 1 - density / 2 ? 1 : x;
+    }));
+  }
+  throw new MError("Supported noise types are 'gaussian' and 'salt & pepper'.", '', name);
+}
+
+function linearImageFilter(I, image, kernel, opts) {
+  const name = 'imfilter';
+  if (kernel?.type !== 'num' || kernel.im || kernel.dims || !kernel.numel) {
+    throw new MError('Expected a nonempty real 2-D filter kernel.', '', name);
+  }
+  let replicate = false, fill = 0, convolution = false;
+  for (const option of opts) {
+    if (isStringLike(option)) {
+      const mode = toStr(option).toLowerCase();
+      if (mode === 'replicate') { replicate = true; continue; }
+      if (mode === 'conv' || mode === 'corr') { convolution = mode === 'conv'; continue; }
+      if (mode === 'same') continue;
+    } else if (option.type === 'num' && !option.im && option.numel === 1) {
+      fill = option.re[0]; replicate = false; continue;
+    }
+    throw new MError('Unsupported filter option.', '', name);
+  }
+  const { rows, cols } = image;
+  const size = rows * cols, hr = kernel.rows, hc = kernel.cols;
+  const top = Math.floor((hr - 1) / 2), left = Math.floor((hc - 1) / 2);
+  const output = new Float64Array(image.numel);
+  const weights = convolution ? kernel.re.slice().reverse() : kernel.re;
+  for (let start = 0; start < image.numel; start += size) {
+    for (let col = 0; col < cols; col++) {
+      I.host.checkInterrupt?.();
+      for (let row = 0; row < rows; row++) {
+        let sum = 0;
+        for (let kc = 0; kc < hc; kc++) {
+          const x = col + kc - left;
+          for (let kr = 0; kr < hr; kr++) {
+            const y = row + kr - top;
+            let pixel = fill;
+            if (replicate) pixel = image.re[start + Math.min(cols - 1, Math.max(0, x)) * rows + Math.min(rows - 1, Math.max(0, y))];
+            else if (x >= 0 && x < cols && y >= 0 && y < rows) pixel = image.re[start + x * rows + y];
+            sum += weights[kc * hr + kr] * pixel;
+          }
+        }
+        output[start + col * rows + row] = saturate(sum, image.cls);
+      }
+    }
+  }
+  return new Tensor(rows, cols, output, null, image.cls, image.dims);
+}
+
+// Slide along each column, updating only the rows entering and leaving the window.
+function medianUint8(read, rows, cols, height, width, output, checkInterrupt) {
+  const bins = new Int32Array(256), groups = new Int32Array(16);
+  const area = height * width;
+  const top = Math.floor((height - 1) / 2), left = Math.floor((width - 1) / 2);
+  const adjust = (y, x, delta) => {
+    const value = read(y, x);
+    bins[value] += delta;
+    groups[value >> 4] += delta;
+  };
+  const rank = (target) => {
+    let group = 0;
+    while (target >= groups[group]) target -= groups[group++];
+    let value = group * 16;
+    while (target >= bins[value]) target -= bins[value++];
+    return value;
+  };
+  for (let col = 0; col < cols; col++) {
+    checkInterrupt();
+    bins.fill(0);
+    groups.fill(0);
+    const start = col - left, end = start + width;
+    for (let x = start; x < end; x++) {
+      for (let y = -top; y < height - top; y++) adjust(y, x, 1);
+    }
+    for (let row = 0; row < rows; row++) {
+      const middle = rank(Math.floor(area / 2));
+      output[col * rows + row] = area % 2 ? middle : Math.trunc((middle + rank(area / 2 - 1)) / 2);
+      if (row + 1 < rows) {
+        for (let x = start; x < end; x++) {
+          adjust(row - top, x, -1);
+          adjust(row - top + height, x, 1);
+        }
+      }
+    }
+  }
+}
+
+function medianImageFilter(I, image, [height, width], pad) {
+  const name = 'medfilt2';
+  const mode = pad ? (isStringLike(pad) ? toStr(pad).toLowerCase() : '') : 'zeros';
+  if (!['zeros', 'symmetric', 'indexed'].includes(mode)) throw new MError('Unsupported median filter padding.', '', name);
+  const { rows, cols } = image;
+  const outside = mode === 'indexed' && ['single', 'double'].includes(image.cls) ? 1 : 0;
+  const reflect = (i, n) => {
+    const period = 2 * n, k = ((i % period) + period) % period;
+    return k < n ? k : period - 1 - k;
+  };
+  const read = (y, x) => {
+    if (x >= 0 && x < cols && y >= 0 && y < rows) return image.re[x * rows + y];
+    return mode === 'symmetric' ? image.re[reflect(x, cols) * rows + reflect(y, rows)] : outside;
+  };
+  const output = new Float64Array(image.numel);
+  const checkInterrupt = () => I.host.checkInterrupt?.();
+  if (image.cls === 'uint8') {
+    medianUint8(read, rows, cols, height, width, output, checkInterrupt);
+  } else {
+    const window = new Float64Array(height * width);
+    const top = Math.floor((height - 1) / 2), left = Math.floor((width - 1) / 2);
+    const mid = Math.floor(window.length / 2);
+    for (let col = 0; col < cols; col++) {
+      checkInterrupt();
+      for (let row = 0; row < rows; row++) {
+        let i = 0;
+        for (let x = 0; x < width; x++) {
+          for (let y = 0; y < height; y++) window[i++] = read(row - top + y, col - left + x);
+        }
+        window.sort();
+        const median = window.length % 2 ? window[mid] : (window[mid - 1] + window[mid]) / 2;
+        output[col * rows + row] = saturate(Number.isFinite(median) && !['double', 'single'].includes(image.cls)
+          ? Math.trunc(median) : median, image.cls);
+      }
+    }
+  }
+  return new Tensor(rows, cols, output, null, image.cls);
+}
+
 export function installImages(I) {
   const R = (name, fn, minArgs, maxArgs) => I.register(name, fn, { minArgs, maxArgs });
   R('imread', ([name]) => readImage(I, name), 1, 1);
+  R('mat2gray', ([value, range]) => matrixToGray(value, range), 1, 2);
+  R('im2uint8', ([value]) => {
+    const image = realImage(value, 'im2uint8');
+    if (image.cls === 'uint8') return image;
+    const re = normalized(image).map(x => saturate(x * 255, 'uint8'));
+    return new Tensor(image.rows, image.cols, re, null, 'uint8', image.dims);
+  }, 1, 1);
+  R('imnoise', ([value, mode, ...args]) => addImageNoise(realImage(value, 'imnoise'), mode, args), 2, 4);
+  R('fspecial', ([type, size]) => {
+    if (!isStringLike(type) || toStr(type).toLowerCase() !== 'average') {
+      throw new MError("Supported filter type is 'average'.", '', 'fspecial');
+    }
+    const [rows, cols] = windowSize(size, 'fspecial', true);
+    const kernel = zeros(rows, cols);
+    kernel.re.fill(1 / kernel.numel);
+    return kernel;
+  }, 1, 2);
+  R('imfilter', ([value, kernel, ...opts]) => linearImageFilter(I, realImage(value, 'imfilter'), kernel, opts), 2);
+  R('medfilt2', ([value, size, pad]) => medianImageFilter(I, grayImage(value, 'medfilt2'), windowSize(size, 'medfilt2'), pad), 1, 3);
   R('rgb2gray', ([value]) => {
     const image = realImage(value, 'rgb2gray');
     if (image.dims?.length !== 3 || image.dims[2] !== 3) throw new MError('Expected an RGB image.', '', 'rgb2gray');

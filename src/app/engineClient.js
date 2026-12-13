@@ -14,7 +14,9 @@ export class EngineClient {
     this.isolated = typeof SharedArrayBuffer !== 'undefined' && self.crossOriginIsolated;
     this.sab = this.isolated ? new SharedArrayBuffer(16 + (1 << 20)) : null;
     if (this.sab) { this.ctl = new Int32Array(this.sab, 0, 4); this.buf = new Uint8Array(this.sab, 16); }
-    this.worker = new Worker(new URL('./engine-worker.js', import.meta.url));
+    const workerUrl = new URL('./engine-worker.js', import.meta.url);
+    workerUrl.search = new URL(import.meta.url).search;
+    this.worker = new Worker(workerUrl);
     this.worker.onmessage = (e) => this.onMessage(e.data);
     this.worker.onerror = (e) => { this.h.out(`Engine error: ${e.message}\n`, 'err'); };
     this.worker.postMessage({ type: 'init', sab: this.sab, width: this.width || 100 });

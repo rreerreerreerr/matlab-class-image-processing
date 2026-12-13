@@ -4,6 +4,7 @@ import { lex, ParseError } from './lexer.js';
 const INVALID_EXPR = 'Invalid expression. When calling a function or indexing a variable, use parentheses. Otherwise, check for mismatched delimiters.';
 
 export function parse(src, fileName = '') {
+  src = src.replace(/\r\n?/g, '\n');
   const p = new Parser(lex(src), src);
   const res = p.parseFile();
   res.fileName = fileName;
