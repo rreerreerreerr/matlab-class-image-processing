@@ -101,3 +101,24 @@ assert(session3.get('Salt').re.every(x => x === 0 || x === 255));
 assert.deepEqual(session3.get('Clean').re, session3.get('A').re);
 assert.equal(session3.get('Offset').re[4], 141);
 console.log('ok   image denoising and spatial filters');
+
+let mappedFigures;
+third.I.host.plot = payload => { mappedFigures = payload.figures; };
+assert.equal(third.run(`
+  figure; imshow(uint8([0 1 2]),[1 0 0;0 1 0;0 0 1]);
+  figure; imshow(uint8([20 50 80]),[]); colormap gray;
+  figure; imshow(uint8([20 50 80]),[]); colormap jet; colorbar;
+  figure; imshow(uint8([20 50 80])); colormap jet; colorbar;
+`), '');
+third.I.flushPlots();
+const [indexed, gray, jet, defaultRange] = mappedFigures.map(fig => figureToPlotly(fig).data[0]);
+assert.deepEqual(indexed.z, [[0, 1, 2]]);
+assert.deepEqual([indexed.zmin, indexed.zmax], [-0.5, 2.5]);
+assert.deepEqual(indexed.colorscale.map(entry => entry[1]), [
+  'rgb(255,0,0)', 'rgb(255,0,0)', 'rgb(0,255,0)', 'rgb(0,255,0)', 'rgb(0,0,255)', 'rgb(0,0,255)',
+]);
+assert.deepEqual(gray.colorscale, [[0, '#000'], [1, '#fff']]);
+assert.deepEqual([gray.zmin, gray.zmax, gray.showscale], [20, 80, false]);
+assert.deepEqual([jet.colorscale, jet.zmin, jet.zmax, jet.showscale], ['Jet', 20, 80, true]);
+assert.deepEqual([defaultRange.colorscale, defaultRange.zmin, defaultRange.zmax], ['Jet', 0, 255]);
+console.log('ok   indexed images, colormaps, and image colorbars');

@@ -88,28 +88,65 @@ function readImage(I, filename) {
 }
 
 const defaultImageSeries = new WeakMap();
+const grayscaleSources = new WeakMap();
+
+function intensitySeries(image, range, colorscale) {
+  const { rows: height, cols: width } = image;
+  const z = Array.from({ length: height }, (_, row) =>
+    Array.from({ length: width }, (_, col) => {
+      const value = image.re[col * height + row];
+      return Number.isFinite(value) ? value : null;
+    }));
+  return { kind: 'intensityImage', width, height, range, colorscale, z };
+}
+
+export function imageWithScale(series) {
+  const image = grayscaleSources.get(series);
+  return image ? intensitySeries(image, intensityRange(image.cls)) : series;
+}
+
+function indexedImage(image, map) {
+  if (map.dims || !['double', 'single', 'uint8'].includes(map.cls) || map.im ||
+      !map.rows || !map.re.every(x => x >= 0 && x <= (map.cls === 'uint8' ? 255 : 1))) {
+    throw new MError('Expected a colormap with three RGB columns and valid color values.', '', 'imshow');
+  }
+  const colorscale = [];
+  const n = map.rows, scale = map.cls === 'uint8' ? 1 : 255;
+  for (let row = 0; row < n; row++) {
+    const rgb = [map.re[row], map.re[row + n], map.re[row + 2 * n]].map(x => Math.round(x * scale));
+    const color = `rgb(${rgb.join(',')})`;
+    colorscale.push([row / n, color], [(row + 1) / n, color]);
+  }
+  const base = ['uint8', 'uint16', 'logical'].includes(image.cls) ? 0 : 1;
+  return intensitySeries(image, [base - 0.5, base + n - 0.5], colorscale);
+}
 
 export function imageSeries(value, limits, name = 'imshow') {
   const image = realImage(value, name);
   if (image.dims && (image.dims.length !== 3 || image.dims[2] !== 3)) {
     throw new MError('Expected a grayscale or RGB image.', '', name);
   }
-  if (!limits && defaultImageSeries.has(image)) return defaultImageSeries.get(image);
-  let [lo, hi] = intensityRange(image.cls);
   const channels = image.dims ? 3 : 1;
-  if (limits) {
-    if (channels === 3 || limits.type !== 'num' || ![0, 2].includes(limits.numel)) {
-      throw new MError('Expected grayscale display limits [low high] or [].', '', name);
+  if (limits && channels === 1) {
+    if (limits.type === 'num' && limits.cols === 3 && limits.numel) return indexedImage(image, limits);
+    if (limits.type !== 'num' || limits.im || ![0, 2].includes(limits.numel)) {
+      throw new MError('Expected a colormap, grayscale display limits [low high], or [].', '', name);
     }
     if (limits.numel) {
-      [lo, hi] = limits.re;
+      const [lo, hi] = limits.re;
       if (!Number.isFinite(lo) || !Number.isFinite(hi) || lo >= hi) throw new MError('Invalid display limits.', '', name);
-    } else {
-      lo = Infinity;
-      hi = -Infinity;
-      for (const x of image.re) if (Number.isFinite(x)) { lo = Math.min(lo, x); hi = Math.max(hi, x); }
+      return intensitySeries(image, [lo, hi]);
     }
+    let lo = Infinity, hi = -Infinity;
+    for (const x of image.re) if (Number.isFinite(x)) { lo = Math.min(lo, x); hi = Math.max(hi, x); }
+    const range = lo < hi ? [lo, hi] : Number.isFinite(lo) ? [lo, lo + 1] : [0, 1];
+    return intensitySeries(image, range);
   }
+  if (limits && channels === 3 && limits.type !== 'num') {
+    throw new MError('Expected grayscale display limits or a colormap.', '', name);
+  }
+  if (defaultImageSeries.has(image)) return defaultImageSeries.get(image);
+  const [lo, hi] = intensityRange(image.cls);
   const { cols: width, rows: height } = image;
   const plane = width * height;
   const data = new Uint8Array(plane * channels);
@@ -125,7 +162,8 @@ export function imageSeries(value, limits, name = 'imshow') {
   let binary = '';
   for (let i = 0; i < bytes.length; i += 32768) binary += String.fromCharCode(...bytes.subarray(i, i + 32768));
   const series = { kind: 'image', width, height, source: 'data:image/png;base64,' + btoa(binary) };
-  if (!limits) defaultImageSeries.set(image, series);
+  defaultImageSeries.set(image, series);
+  if (channels === 1) grayscaleSources.set(series, image);
   return series;
 }
 

@@ -2,7 +2,8 @@
 /* global Plotly */
 
 const PARULA = [[0, '#3E26A8'], [0.1, '#4545E3'], [0.2, '#3D66FA'], [0.3, '#2D86F0'], [0.4, '#1BA2D9'], [0.5, '#16BAA5'], [0.6, '#56C66B'], [0.7, '#A4C231'], [0.8, '#E6B729'], [0.9, '#FCD535'], [1, '#F9FB0E']];
-const COLORMAPS = { parula: PARULA, jet: 'Jet', hot: 'Hot', gray: 'Greys', grey: 'Greys', cool: 'Bluered', hsv: 'Rainbow', turbo: 'Turbo', viridis: 'Viridis' };
+const GRAY = [[0, '#000'], [1, '#fff']];
+const COLORMAPS = { parula: PARULA, jet: 'Jet', hot: 'Hot', gray: GRAY, grey: GRAY, cool: 'Bluered', hsv: 'Rainbow', turbo: 'Turbo', viridis: 'Viridis' };
 const MARKERS = { o: 'circle', '+': 'cross-thin', '*': 'asterisk', '.': 'circle', x: 'x-thin', s: 'square', d: 'diamond', '^': 'triangle-up', v: 'triangle-down', '>': 'triangle-right', '<': 'triangle-left', p: 'star', h: 'hexagram' };
 const DASH = { '-': 'solid', '--': 'dash', ':': 'dot', '-.': 'dashdot' };
 const FONT = { family: 'Helvetica, Arial, sans-serif', size: 12, color: '#262626' };
@@ -78,6 +79,9 @@ export function figureToPlotly(fig, opts = {}) {
   const legendItems = [];
   fig.axes.forEach((ax, k) => {
     const dom = domainOf(ax.pos);
+    const hasIntensityImage = ax.series.some(s => s.kind === 'intensityImage');
+    if (ax.colorbar && hasIntensityImage) dom.x[1] -= Math.min(45 / FIG_W, (dom.x[1] - dom.x[0]) * 0.25);
+    const firstTrace = traces.length;
     const hasPie = ax.series.some(s => s.kind === 'pie');
     if (hasPie) {
       ax.series.filter(s => s.kind === 'pie').forEach(s => {
@@ -148,13 +152,20 @@ export function figureToPlotly(fig, opts = {}) {
       } else if (s.kind === 'image') {
         traces.push({ type: 'image', source: s.source, x0: 1, y0: 1, xaxis: xa, yaxis: ya, hoverinfo: 'skip' });
         upd([0.5, s.width + 0.5], [0.5, s.height + 0.5]);
+      } else if (s.kind === 'intensityImage') {
+        traces.push({
+          type: 'heatmap', z: s.z, x0: 1, y0: 1, zmin: s.range[0], zmax: s.range[1],
+          colorscale: s.colorscale || COLORMAPS[ax.colormap] || GRAY,
+          xaxis: xa, yaxis: ya, hoverinfo: 'skip', showscale: false,
+        });
+        upd([0.5, s.width + 0.5], [0.5, s.height + 0.5]);
       } else if (s.kind === 'surface') {
         traces.push(...surfaceTraces(s, ax, null, xa, ya));
         if (s.x) upd(s.x, s.y);
         else if (s.z) upd([0.5, s.z[0].length + 0.5], [0.5, s.z.length + 0.5]);
       }
     }
-    const isRaster = ax.series.some(s => s.kind === 'image');
+    const isRaster = hasIntensityImage || ax.series.some(s => s.kind === 'image');
     const isImg = isRaster || ax.series.some(s => s.kind === 'surface' && s.style === 'imagesc');
     let xr = ax.xlim, yr = ax.ylim;
     const tight = ax.axisMode === 'tight' || isImg;
@@ -190,7 +201,13 @@ export function figureToPlotly(fig, opts = {}) {
       if (t.free) { layout.annotations.push({ text: texToHtml(t.text), xref: 'paper', yref: 'paper', x: (dom.x[0] + dom.x[1]) / 2, y: (dom.y[0] + dom.y[1]) / 2, showarrow: false }); continue; }
       layout.annotations.push({ text: texToHtml(t.text), x: ax.xscale === 'log' ? Math.log10(t.x) : t.x, y: ax.yscale === 'log' ? Math.log10(t.y) : t.y, xref: xa, yref: ya, showarrow: false, xanchor: t.align === 'right' ? 'right' : t.align === 'center' ? 'center' : 'left', font: { color: t.color || '#000', size: t.size ? t.size * 1.25 : 12 } });
     }
-    if (ax.colorbar) { const last = traces[traces.length - 1]; if (last) { last.showscale = true; last.colorbar = { x: dom.x[1] + 0.01, len: dom.y[1] - dom.y[0], y: (dom.y[0] + dom.y[1]) / 2, thickness: 12 }; } }
+    if (ax.colorbar) {
+      const trace = traces.slice(firstTrace).reverse().find(t => t.colorscale);
+      if (trace) {
+        trace.showscale = true;
+        trace.colorbar = { x: dom.x[1] + 0.01, len: dom.y[1] - dom.y[0], y: (dom.y[0] + dom.y[1]) / 2, thickness: 12 };
+      }
+    }
   });
   // legends (one per axes, drawn as annotation-like box via Plotly legend only for first axes)
   const axesWithLegend = fig.axes.filter(a => a.legend);

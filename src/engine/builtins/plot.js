@@ -1,7 +1,7 @@
 // Figure/axes model. The engine records plotting commands into plain JSON
 // figures; the browser side renders them (Plotly) in MATLAB-like windows.
 import { Tensor, MError, num, str, zeros, rowVec, toStr, toNumber, isChar, className } from '../value.js';
-import { imageSeries, montageImage } from './images.js';
+import { imageSeries, imageWithScale, montageImage } from './images.js';
 import { isStr, toStringList } from './util.js';
 import { charRows } from '../value.js';
 
@@ -288,6 +288,7 @@ export function installPlot(I) {
     a.is3d = false;
     a.axisOff = true;
     a.axisMode = 'equal';
+    if (!a.hold) a.colormap = 'gray';
     a.series.push(series);
   }
   R('imshow', ([image, limits]) => showImage(imageSeries(image, limits)), { minArgs: 1, maxArgs: 2 });
@@ -400,8 +401,20 @@ export function installPlot(I) {
   });
   R('gtext', (args) => { const a = ax(); a.texts.push({ x: null, y: null, text: toStr(args[0]), align: 'center', free: true }); I.warn('gtext: interactive placement is not available; the text was placed at the center of the axes.'); });
   R('annotation', () => {});
-  R('colorbar', (args) => { const a = ax(); a.colorbar = !(args.length && toStr(args[0]) === 'off'); });
-  R('colormap', (args) => { const a = ax(); if (args.length && isStr(args[0])) a.colormap = toStr(args[0]).toLowerCase(); });
+  R('colorbar', (args) => {
+    const a = ax();
+    a.colorbar = !(args.length && toStr(args[0]) === 'off');
+    if (a.colorbar) a.series = a.series.map(imageWithScale);
+  });
+  R('colormap', (args) => {
+    const a = ax();
+    if (!args.length || !isStr(args[0])) return;
+    a.colormap = toStr(args[0]).toLowerCase();
+    a.series = a.series.map(series => {
+      const image = imageWithScale(series);
+      return image.kind === 'intensityImage' && image.colorscale ? { ...image, colorscale: undefined } : image;
+    });
+  });
   R('shading', (args) => { ax().shading = toStr(args[0]).toLowerCase(); });
   R('view', (args) => { const a = ax(); if (args.length === 1 && args[0].numel === 1) a.view = args[0].re[0] === 2 ? [0, 90] : [-37.5, 30]; else if (args.length >= 2) a.view = [toNumber(args[0]), toNumber(args[1])]; else if (args.length) a.view = arr(args[0]); a.is3d = !(a.view && a.view[1] === 90); });
   R('rotate3d', () => {}); R('zoom', () => {}); R('pan', () => {}); R('datacursormode', () => {});
