@@ -31,4 +31,5 @@ for (const f of fs.readdirSync(path.join(dir, 'cases')).filter(f => f.endsWith('
   }
 }
 await import('./image-processing.mjs');
+await import('./course-sync.mjs');
 process.exit(failed ? 1 : 0);

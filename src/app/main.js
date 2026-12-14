@@ -1,5 +1,6 @@
 // Student IDE: login, editor, command window, workspace, files, figures.
 /* global CodeMirror */
+import { courseSync, missingInputs } from './courseSync.js';
 import { EngineClient } from './engineClient.js';
 import { FigureManager } from './figures.js';
 import { createStore, isBinaryName } from './store.js';
@@ -16,6 +17,7 @@ const store = createStore(window.MATLAB_WEB_CONFIG || {});
 const state = {
   profile: null,
   files: new Map(),        // name -> { data, saved: bool, savedAt }
+  courseMeta: new Map(),
   courseFiles: new Map(),  // name -> data
   notes: [],
   open: [],                // open editor tabs (names)
@@ -102,6 +104,13 @@ async function startIDE() {
   });
   figs = new FigureManager($('#figs'), { onClose: (id) => engine.run(`close(${id})`, 'command') });
   engine = new EngineClient({
+    beforeRun: async ({ code, mode }) => {
+      if (!store.courseIndex) return;
+      const files = engine.files || {};
+      const script = mode === 'command' && files[code.trim() + '.m'];
+      const wanted = missingInputs(typeof script === 'string' ? script : code, files);
+      if (wanted.size) await refreshCourse(wanted);
+    },
     out: (t, k) => cmdWrite(t, k),
     clc: () => { $('#cmdOut').innerHTML = ''; },
     plot: (p2) => figs.update(p2),
@@ -121,6 +130,12 @@ async function startIDE() {
   setupSplitters();
   setupMobile();
   await loadFiles();
+  if (store.courseIndex) {
+    const checkCourse = () => { if (!document.hidden) refreshCourse(); };
+    document.addEventListener('visibilitychange', checkCourse);
+    window.addEventListener('online', checkCourse);
+    setInterval(checkCourse, 60000);
+  }
   cmdWrite(welcomeText(), 'dim');
   if (!engine.isolated) cmdWrite('Warning: this browser did not enable cross-origin isolation, so input() and pause cannot wait for you. Reload the page once; if it persists, use a recent Chrome, Edge or Firefox.\n', 'warn');
   const last = localStorage.getItem('mw_last_open_' + (p.student_id || ''));
@@ -138,10 +153,31 @@ Your files are saved automatically. Type  help  for help.\n\n`;
 }
 
 // ---------------- files ----------------
+const syncCourse = courseSync(store, state.courseMeta, (name, row) => {
+  if (row) {
+    state.courseFiles.set(name, row.data);
+    state.courseMeta.set(name, row);
+  } else {
+    state.courseFiles.delete(name);
+    state.courseMeta.delete(name);
+  }
+  if (!state.files.has(inCwd(name))) engine.setFile(name, row?.data ?? null);
+  renderFiles();
+});
+let courseError = false;
+async function refreshCourse(wanted) {
+  try {
+    await syncCourse(wanted);
+    courseError = false;
+  } catch (e) {
+    if (!courseError || wanted) cmdWrite('Could not sync course files. Check your connection and retry.\n', 'warn');
+    courseError = true;
+  }
+}
 async function loadFiles() {
   setStatus('Loading files…');
   try {
-    const [files, course, notes] = await Promise.all([store.listFiles(), store.listCourseFiles(), store.myNotes()]);
+    const [files, notes] = await Promise.all([store.listFiles(), store.myNotes()]);
     state.files.clear();
     for (const f of files) state.files.set(f.name, { data: f.data, saved: true, savedAt: f.updated_at, stats: { ...emptyStats(), ...(f.stats || {}) } });
     // local unsaved drafts (e.g. offline edits) win over server copy when newer
@@ -149,14 +185,18 @@ async function loadFiles() {
       const cur = state.files.get(name);
       if (!cur || (d.t > Date.parse(cur.savedAt || 0) && d.data !== cur.data)) { state.files.set(name, { data: d.data, saved: false, stats: cur?.stats || emptyStats() }); scheduleSave(name); }
     }
-    state.courseFiles = new Map(course.map(c => [c.name, c.data]));
-    state.courseMeta = new Map(course.map(c => [c.name, c]));
+    if (!store.courseIndex) {
+      const course = await store.listCourseFiles();
+      state.courseFiles = new Map(course.map(c => [c.name, c.data]));
+      state.courseMeta = new Map(course.map(c => [c.name, c]));
+    }
     state.notes = notes;
   } catch (e) {
     cmdWrite(`Could not load your files: ${e.message}\n`, 'err');
   }
   syncEngineFiles();
   renderFiles();
+  if (store.courseIndex) refreshCourse();
   setStatus('Ready');
 }
 async function refreshNotes() { try { state.notes = await store.myNotes(); renderFiles(); showNoteFor(state.active); } catch (e) { /* ignore */ } }
@@ -278,7 +318,7 @@ function setFile(name, data, save = false) {
   if (save) scheduleSave(name, 0);
 }
 function removeFile(name) {
-  state.files.delete(name); engineSet(name, null); closeTab(name, true);
+  state.files.delete(name); engineSet(name, state.courseFiles.get(baseOf(name)) ?? null); closeTab(name, true);
   store.deleteFile(name).catch(e => cmdWrite(`Could not delete ${name}: ${e.message}\n`, 'err'));
   dropDraft(name); renderFiles();
 }

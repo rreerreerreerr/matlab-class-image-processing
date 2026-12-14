@@ -32,10 +32,14 @@ export class EngineClient {
       this.pump();
     });
   }
-  pump() {
+  async pump() {
     if (this.running || !this.queue.length) return;
     this.running = this.queue.shift();
     this.h.busy(true);
+    const job = this.running;
+    try { await this.h.beforeRun?.(job); }
+    catch (e) { this.h.out('Could not prepare course files: ' + e.message + '\n', 'warn'); }
+    if (this.running !== job) return;
     this.worker.postMessage({ type: 'run', id: this.running.id, code: this.running.code, mode: this.running.mode, name: this.running.name, width: this.width });
   }
   respond(text) {

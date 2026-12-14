@@ -96,6 +96,16 @@ class SupabaseStore {
     if (error) throw error;
   }
   // ---- course files (shared, read-only for students) ----
+  async courseIndex() {
+    const { data, error } = await this.sb.from('course_files').select('name,updated_at');
+    if (error) throw error;
+    return data;
+  }
+  async courseFile(name) {
+    const { data, error } = await this.sb.from('course_files').select('name,content,is_binary,description,updated_at').eq('name', name).maybeSingle();
+    if (error) throw error;
+    return data && { name, data: decode(data), description: data.description, updated_at: data.updated_at };
+  }
   async listCourseFiles() {
     const { data, error } = await this.sb.from('course_files').select('name,content,is_binary,size,description,updated_at').order('name');
     if (error) return [];
